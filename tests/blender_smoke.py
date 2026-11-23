@@ -125,6 +125,27 @@ assert mingyin_hair['mmd_lora_soft_light']
 assert not any(n.type == 'SHADERTORGB' for n in mingyin_hair.node_tree.nodes)
 other_hair = addon.toon_material(regression, 'WUWA', settings)
 assert any(n.type == 'SHADERTORGB' for n in other_hair.node_tree.nodes)
+# PGR textures store masks in A; a verbatim multiply veils opaque hair/cloth.
+regression.name = '头发'
+pgr_hair = addon.toon_material(regression, 'PGR', settings)
+assert pgr_hair['mmd_lora_role'] == 'HAIR'
+assert pgr_hair['mmd_lora_alpha_mode'] == 'GAIN'
+gains = [n for n in pgr_hair.node_tree.nodes if n.type == 'MATH' and n.use_clamp]
+assert len(gains) == 1 and abs(gains[0].inputs[1].default_value - settings.pgr_alpha_gain) < .0001
+assert gains[0].inputs[0].links[0].from_socket.name == 'Alpha'
+# Authored overlays stay soft; the other games keep the historical path.
+regression.name = '目'
+pgr_eye = addon.toon_material(regression, 'PGR', settings)
+assert pgr_eye['mmd_lora_alpha_mode'] == 'SOFT'
+regression['mmd_lora_alpha'] = 'OPAQUE'
+pgr_flat = addon.toon_material(regression, 'PGR', settings)
+assert pgr_flat['mmd_lora_alpha_mode'] == 'OPAQUE'
+assert not next(n for n in pgr_flat.node_tree.nodes if n.type == 'MIX_SHADER').inputs[0].is_linked
+assert any(n.type == 'TEX_IMAGE' for n in pgr_flat.node_tree.nodes)
+del regression['mmd_lora_alpha']
+regression.name = '头发'
+hsr_hair = addon.toon_material(regression, 'HSR', settings)
+assert hsr_hair['mmd_lora_alpha_mode'] == 'SOFT'
 # Feioni's back hair must retain strand colors with no studio/cast light.
 # Exercise both hair slots, repeated-name imports, and an explicit role override.
 from mathutils import Vector
@@ -235,4 +256,4 @@ addon.apply_apose(settings)
 addon.neutralize_face(rig, addon.model_meshes(settings))
 assert blink.value == 0 and abs(structural.value-.3) < .0001
 addon.unregister()
-print('MMD_LORA_MATERIALS_OK: six styles, texture repair, private alpha copies; no images rendered')
+print('MMD_LORA_MATERIALS_OK: seven styles, texture repair, private alpha copies, PGR alpha gain; no images rendered')

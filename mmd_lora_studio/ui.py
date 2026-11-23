@@ -131,6 +131,9 @@ class ML_PT_character(bpy.types.Panel):
             values = material.column(); values.enabled = settings.material_profiles
             for prop, label in (('hair_highlight_strength', '高光强度'), ('face_fill', '脸部补光'), ('face_shadow_strength', '阴影强度')):
                 values.prop(settings, prop, text=label, slider=True)
+            if settings.style == 'PGR':
+                material.prop(settings, 'pgr_alpha_gain', text='战双 Alpha 增益', slider=True)
+                material.label(text='原材质 mmd_lora_alpha 可强制 SOFT / GAIN / OPAQUE', icon='MATERIAL')
             material.label(text='调整后重新应用三渲二', icon='INFO')
 
 

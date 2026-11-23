@@ -1,5 +1,5 @@
 bl_info = {
-    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 12, 7),
+    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 12, 8),
     'blender': (4, 2, 0), 'location': 'View3D > Sidebar > MMD LoRA',
     'description': 'MMD toon materials and 16 A-pose views',
     'category': 'Render',
@@ -17,7 +17,7 @@ from bpy_extras.io_utils import ImportHelper, ExportHelper
 from mathutils import Vector
 
 from .core import STYLES, GROUPS, GROUP_LABELS, BONES, recipe, three_view_recipe, dataset_coverage, caption, safe_name, write_json, validate_camera_library, dataset_metadata_dir
-from .material_profiles import material_role, alpha_image, face_light, hair_color, mixed_body_light
+from .material_profiles import material_role, alpha_image, alpha_policy, alpha_gain, face_light, hair_color, mixed_body_light
 from .static_pose import find_bone, shape_blocks, apply_apose, neutralize_face, CharacterState, has_animation, lower_body_arm_mask
 from .camera import configure_camera, capture_camera, camera_apply, resolution, ensure_camera, remember_camera, restore_camera, white_world, white_view
 from .output import save_white_crop, show_output
@@ -157,13 +157,21 @@ def toon_material(source, style, settings=None):
     tree.links.new(transparent.outputs[0], mix.inputs[1])
     tree.links.new(emission.outputs[0], mix.inputs[2])
     tree.links.new(mix.outputs[0], out.inputs[0])
+    # PGR keeps mask data in the diffuse A channel; multiplying it verbatim
+    # makes opaque hair and cloth render as a translucent veil.
+    policy = alpha_policy(source, role, style, opacity)
+    mat['mmd_lora_alpha_mode'] = policy
     if image:
         tex = tree.nodes.new('ShaderNodeTexImage'); tex.image = image; tex.location = (-680, 150)
         tree.links.new(tex.outputs['Color'], multiply.inputs[1])
-        alpha = tree.nodes.new('ShaderNodeMath'); alpha.operation = 'MULTIPLY'; alpha.location = (0, -200)
-        alpha.inputs[1].default_value = opacity
-        tree.links.new(tex.outputs['Alpha'], alpha.inputs[0])
-        tree.links.new(alpha.outputs[0], mix.inputs[0])
+        if policy != 'OPAQUE':
+            alpha = tree.nodes.new('ShaderNodeMath'); alpha.operation = 'MULTIPLY'; alpha.location = (0, -200)
+            alpha.inputs[1].default_value = opacity
+            texture_alpha = tex.outputs['Alpha']
+            if policy == 'GAIN':
+                texture_alpha = alpha_gain(tree, texture_alpha, getattr(settings, 'pgr_alpha_gain', 2.5), (-360, -280))
+            tree.links.new(texture_alpha, alpha.inputs[0])
+            tree.links.new(alpha.outputs[0], mix.inputs[0])
         if role == 'MIXED_BODY' and style == 'WUWA':
             cel_light = multiply.inputs[2].links[0].from_socket
             tree.links.new(mixed_body_light(tree, tex.outputs['Color'], cel_light, settings), multiply.inputs[2])
@@ -276,6 +284,8 @@ class MLSettings(bpy.types.PropertyGroup):
     camera_preset: EnumProperty(name='镜头预设', items=camera_items)
     material_profiles: BoolProperty(name='头发 / 脸部优化', default=True)
     hair_highlight_strength: FloatProperty(name='头发高光层强度', default=.22, min=0, max=1)
+    pgr_alpha_gain: FloatProperty(name='战双贴图 Alpha 增益', default=2.5, min=1, max=8,
+                                  description='战双贴图的 A 通道常存遮罩而非透明度；按该倍数抬升后，破洞仍保留、整片发虚消失')
     face_fill: FloatProperty(name='脸部柔和补光', default=.92, min=.5, max=1)
     face_shadow_strength: FloatProperty(name='脸部阴影层强度', default=.3, min=0, max=1)
     running: BoolProperty(default=False, options={'SKIP_SAVE'})

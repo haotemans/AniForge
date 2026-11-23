@@ -121,6 +121,29 @@ regression.name = '体肌+'
 profiled_decal = addon.toon_material(regression, 'ZZZ', settings)
 assert profiled_decal['mmd_lora_role'] == 'DECAL'
 assert not any(n.type == 'SHADERTORGB' for n in profiled_decal.node_tree.nodes)
+# PGR textures store masks in A; a verbatim multiply veils opaque hair/cloth.
+regression.name = '头发'
+pgr_hair = addon.toon_material(regression, 'PGR', settings)
+assert pgr_hair['mmd_lora_role'] == 'HAIR'
+assert pgr_hair['mmd_lora_alpha_mode'] == 'GAIN'
+gains = [n for n in pgr_hair.node_tree.nodes if n.type == 'MATH' and n.use_clamp]
+assert len(gains) == 1 and abs(gains[0].inputs[1].default_value - settings.pgr_alpha_gain) < .0001
+assert gains[0].inputs[0].links[0].from_socket.name == 'Alpha'
+# Authored overlays stay soft, and other games keep the historical path.
+regression.name = '目'
+pgr_eye = addon.toon_material(regression, 'PGR', settings)
+assert pgr_eye['mmd_lora_alpha_mode'] == 'SOFT'
+regression.name = '头发'
+hsr_hair = addon.toon_material(regression, 'HSR', settings)
+assert hsr_hair['mmd_lora_alpha_mode'] == 'SOFT'
+# A manual override wins and still keeps the albedo texture.
+regression.name = '头发'
+regression['mmd_lora_alpha'] = 'OPAQUE'
+pgr_flat = addon.toon_material(regression, 'PGR', settings)
+assert pgr_flat['mmd_lora_alpha_mode'] == 'OPAQUE'
+assert any(n.type == 'TEX_IMAGE' for n in pgr_flat.node_tree.nodes)
+assert not next(n for n in pgr_flat.node_tree.nodes if n.type == 'MIX_SHADER').inputs[0].is_linked
+del regression['mmd_lora_alpha']
 mesh_count = len(bpy.data.meshes)
 for style in addon.STYLES:
     settings.style = style

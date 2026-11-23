@@ -12,6 +12,7 @@ STYLES = {
     'WUWA': ('鸣潮', 0.46, 0.72),
     'ENDFIELD': ('明日方舟：终末地', 0.50, 0.75),
     'NEVERNESS': ('异环', 0.44, 0.64),
+    'PGR': ('战双帕弥什', 0.52, 0.58),
 }
 GROUPS = ('portrait', 'half_body', 'full_body', 'outfit_detail')
 MORPHS = {

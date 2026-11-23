@@ -6,6 +6,9 @@ import bpy
 from mathutils import Vector
 
 ROLES = {'GENERIC', 'FACE', 'FACE_SHADOW', 'HAIR', 'HAIR_HIGHLIGHT', 'EYE', 'DECAL'}
+# Thin overlays are authored to be seen through, so their alpha is genuine.
+OVERLAY_ROLES = {'EYE', 'DECAL', 'HAIR_HIGHLIGHT'}
+ALPHA_MODES = {'SOFT', 'GAIN', 'OPAQUE'}
 
 
 def material_role(source):
@@ -17,7 +20,7 @@ def material_role(source):
     name = re.sub(r'\.\d{3}$', '', source.name).casefold()
     if name in {'发影', '髮影', '目影', 'hair_shadow', 'eye_shadow'}:
         return 'FACE_SHADOW'
-    if name in {'面', '面2', '颜', '顏', 'face', 'skin_face'}:
+    if name in {'面', '面2', '颜', '顏', '脸', '臉', '面部', 'face', 'skin_face'}:
         return 'FACE'
     if name in {'目', '白目', '白2', '目白', '目hl', '目光', '目光2', '目+hi', '目++hi',
                 '睫毛', '睫', '眉', '睫眉', 'eyes', 'iris'}:
@@ -26,10 +29,37 @@ def material_role(source):
         return 'DECAL'
     if name in {'前发+', '后发+', '前髮+', '後髮+', 'mi_bangs+', 'head+', 'hair_highlight'}:
         return 'HAIR_HIGHLIGHT'
-    if name in {'发', '髮', '前发', '后发', '前髮', '後髮', '變色髮', '马尾', '双马尾',
+    if name in {'发', '髮', '头发', '頭髮', '前发', '后发', '前髮', '後髮', '变发', '發尾', '发尾', '變色髮', '马尾', '双马尾',
                 'mi_bangs', 'head', 'hair', 'bangs'}:
         return 'HAIR'
     return 'GENERIC'
+
+
+def alpha_policy(source, role, style, opacity):
+    """How much of the diffuse texture's alpha may reach the shader.
+
+    'OPAQUE' ignores the texture alpha, 'SOFT' multiplies it verbatim (the
+    historical behaviour) and 'GAIN' lifts it towards opaque. PGR textures
+    routinely store unrelated masks in the A channel, so a verbatim multiply
+    turns whole garments and hair into a ghost veil. Real holes still cut
+    because a near-zero mask stays near zero after the gain.
+    """
+    override = source.get('mmd_lora_alpha') if source else None
+    if override in ALPHA_MODES:
+        return override
+    if role in OVERLAY_ROLES or opacity < .999:
+        return 'SOFT'
+    return 'GAIN' if style == 'PGR' else 'SOFT'
+
+
+def alpha_gain(tree, texture_alpha, amount, location):
+    tree_gain = tree.nodes.new('ShaderNodeMath')
+    tree_gain.operation = 'MULTIPLY'; tree_gain.use_clamp = True
+    tree_gain.location = location
+    tree_gain.label = 'Mask alpha: lift towards opaque, keep cut-outs'
+    tree_gain.inputs[1].default_value = max(1, amount)
+    tree.links.new(texture_alpha, tree_gain.inputs[0])
+    return tree_gain.outputs[0]
 
 
 def alpha_image(image):

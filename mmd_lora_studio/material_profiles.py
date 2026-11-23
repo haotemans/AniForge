@@ -3,12 +3,66 @@ import math
 import re
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 ROLES = {'GENERIC', 'FACE', 'FACE_SHADOW', 'HAIR', 'HAIR_HIGHLIGHT', 'EYE', 'DECAL'}
 # Thin overlays are authored to be seen through, so their alpha is genuine.
 OVERLAY_ROLES = {'EYE', 'DECAL', 'HAIR_HIGHLIGHT'}
-ALPHA_MODES = {'SOFT', 'GAIN', 'OPAQUE'}
+ALPHA_MODES = {'SOFT', 'OPAQUE', 'CUTOUT', 'SHEER'}
+_ALPHA_PROFILES = {}
+
+
+def _alpha_samples(image, sample):
+    """Small alpha readback. File/packed images use a scaled private copy."""
+    probe = image.copy()
+    try:
+        if probe.has_data:
+            width = max(1, min(sample, image.size[0]))
+            height = max(1, min(sample, image.size[1]))
+            probe.scale(width, height)
+            pixels = np.empty(width * height * 4, dtype=np.float32)
+            probe.pixels.foreach_get(pixels)
+            return pixels[3::4]
+    finally:
+        bpy.data.images.remove(probe)
+    # Generated images lose their buffer when copied; read the original once.
+    width, height = image.size
+    if width * height > 1024 * 1024:
+        return None
+    pixels = np.empty(width * height * 4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    return pixels[3::4]
+
+
+def alpha_profile(image, sample=64):
+    """Classify a texture's own A channel instead of guessing from its name.
+
+    OPAQUE when the channel carries no transparency, CUTOUT when it is mostly
+    0/1 holes and SHEER when a real semi-transparent gradient is present.
+    """
+    if image is None or image.alpha_mode == 'NONE':
+        return 'OPAQUE'
+    key = (image.name, tuple(image.size))
+    if key in _ALPHA_PROFILES:
+        return _ALPHA_PROFILES[key]
+    result = 'SHEER'
+    try:
+        alpha = _alpha_samples(image, sample)
+        if alpha is not None and alpha.size:
+            mid = np.count_nonzero((alpha > .05) & (alpha < .95)) / alpha.size
+            holes = np.count_nonzero(alpha <= .05) / alpha.size
+            if mid < .01 and holes < .01:
+                result = 'OPAQUE'
+            elif mid < .15:
+                result = 'CUTOUT'
+            else:
+                result = 'SHEER'
+    except Exception:
+        # Unreadable pixels keep the historical verbatim-alpha behaviour.
+        result = 'SHEER'
+    _ALPHA_PROFILES[key] = result
+    return result
 
 
 def material_role(source):
@@ -35,31 +89,33 @@ def material_role(source):
     return 'GENERIC'
 
 
-def alpha_policy(source, role, style, opacity):
-    """How much of the diffuse texture's alpha may reach the shader.
+def alpha_policy(source, role, style, opacity, image=None):
+    """Route the diffuse texture's alpha by its actual distribution.
 
-    'OPAQUE' ignores the texture alpha, 'SOFT' multiplies it verbatim (the
-    historical behaviour) and 'GAIN' lifts it towards opaque. PGR textures
-    routinely store unrelated masks in the A channel, so a verbatim multiply
-    turns whole garments and hair into a ghost veil. Real holes still cut
-    because a near-zero mask stays near zero after the gain.
+    'OPAQUE' ignores it, 'CUTOUT' thresholds 0/1 holes, 'SHEER' keeps the
+    gradient with smooth alpha blending, and 'SOFT' keeps the historical
+    dithered path. EEVEE's dithered transparency turns a genuine sheer veil
+    into grain at viewport sample counts, while forcing alpha to 1 welds the
+    same veil into a solid sheet. PGR materials are classified from their
+    own pixels instead of being pushed to either extreme.
     """
     override = source.get('mmd_lora_alpha') if source else None
     if override in ALPHA_MODES:
         return override
     if role in OVERLAY_ROLES or opacity < .999:
         return 'SOFT'
-    return 'GAIN' if style == 'PGR' else 'SOFT'
+    if style != 'PGR':
+        return 'SOFT'
+    return alpha_profile(image)
 
 
-def alpha_gain(tree, texture_alpha, amount, location):
-    tree_gain = tree.nodes.new('ShaderNodeMath')
-    tree_gain.operation = 'MULTIPLY'; tree_gain.use_clamp = True
-    tree_gain.location = location
-    tree_gain.label = 'Mask alpha: lift towards opaque, keep cut-outs'
-    tree_gain.inputs[1].default_value = max(1, amount)
-    tree.links.new(texture_alpha, tree_gain.inputs[0])
-    return tree_gain.outputs[0]
+def alpha_cutout(tree, texture_alpha, threshold, location):
+    node = tree.nodes.new('ShaderNodeMath')
+    node.operation = 'GREATER_THAN'; node.location = location
+    node.label = 'Alpha test: keep strands, drop holes'
+    node.inputs[1].default_value = threshold
+    tree.links.new(texture_alpha, node.inputs[0])
+    return node.outputs[0]
 
 
 def alpha_image(image):

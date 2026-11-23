@@ -121,29 +121,54 @@ regression.name = '体肌+'
 profiled_decal = addon.toon_material(regression, 'ZZZ', settings)
 assert profiled_decal['mmd_lora_role'] == 'DECAL'
 assert not any(n.type == 'SHADERTORGB' for n in profiled_decal.node_tree.nodes)
-# PGR textures store masks in A; a verbatim multiply veils opaque hair/cloth.
+# PGR classifies the texture's real alpha: opaque, 0/1 cut-out or sheer.
+def alpha_fixture(name, alphas):
+    fixture = bpy.data.images.new(name, width=4, height=4, alpha=True)
+    fixture.pixels.foreach_set([channel for a in alphas for channel in (.8, .8, .8, a)])
+    path = texture_dir / (name.replace(' ', '_') + '.png')
+    fixture.filepath_raw = str(path); fixture.file_format = 'PNG'; fixture.save()
+    return bpy.data.images.load(str(path))
+
+
+def pgr_mix(material):
+    return next(n for n in material.node_tree.nodes if n.type == 'MIX_SHADER')
+
+
 regression.name = '头发'
-pgr_hair = addon.toon_material(regression, 'PGR', settings)
-assert pgr_hair['mmd_lora_role'] == 'HAIR'
-assert pgr_hair['mmd_lora_alpha_mode'] == 'GAIN'
-gains = [n for n in pgr_hair.node_tree.nodes if n.type == 'MATH' and n.use_clamp]
-assert len(gains) == 1 and abs(gains[0].inputs[1].default_value - settings.pgr_alpha_gain) < .0001
-assert gains[0].inputs[0].links[0].from_socket.name == 'Alpha'
-# Authored overlays stay soft, and other games keep the historical path.
+shader.inputs['Alpha'].default_value = 1
+base.image = alpha_fixture('PGR opaque', [1] * 16)
+pgr_opaque = addon.toon_material(regression, 'PGR', settings)
+assert pgr_opaque['mmd_lora_alpha_mode'] == 'OPAQUE'
+assert not pgr_mix(pgr_opaque).inputs[0].is_linked
+assert any(n.type == 'TEX_IMAGE' for n in pgr_opaque.node_tree.nodes)
+base.image = alpha_fixture('PGR cutout', [1, 1, 0, 0] * 4)
+pgr_cut = addon.toon_material(regression, 'PGR', settings)
+assert pgr_cut['mmd_lora_alpha_mode'] == 'CUTOUT'
+cut = next(n for n in pgr_cut.node_tree.nodes if n.type == 'MATH' and n.operation == 'GREATER_THAN')
+assert abs(cut.inputs[1].default_value - settings.pgr_alpha_threshold) < .0001
+assert pgr_cut.surface_render_method == 'DITHERED'
+base.image = alpha_fixture('PGR sheer', [.5] * 16)
+pgr_sheer = addon.toon_material(regression, 'PGR', settings)
+assert pgr_sheer['mmd_lora_alpha_mode'] == 'SHEER'
+assert pgr_sheer.surface_render_method == 'BLENDED'
+assert pgr_mix(pgr_sheer).inputs[0].is_linked
+# Manual overrides win; other games keep the historical dithered path.
+regression['mmd_lora_alpha'] = 'SOFT'
+pgr_soft = addon.toon_material(regression, 'PGR', settings)
+assert pgr_soft['mmd_lora_alpha_mode'] == 'SOFT' and pgr_soft.surface_render_method == 'DITHERED'
+regression['mmd_lora_alpha'] = 'OPAQUE'
+pgr_flat = addon.toon_material(regression, 'PGR', settings)
+assert pgr_flat['mmd_lora_alpha_mode'] == 'OPAQUE'
+assert not pgr_mix(pgr_flat).inputs[0].is_linked
+del regression['mmd_lora_alpha']
+hsr_hair = addon.toon_material(regression, 'HSR', settings)
+assert hsr_hair['mmd_lora_alpha_mode'] == 'SOFT' and hsr_hair.surface_render_method == 'DITHERED'
+base.image = source_image
+# Authored overlays keep the soft path even under PGR.
 regression.name = '目'
 pgr_eye = addon.toon_material(regression, 'PGR', settings)
 assert pgr_eye['mmd_lora_alpha_mode'] == 'SOFT'
 regression.name = '头发'
-hsr_hair = addon.toon_material(regression, 'HSR', settings)
-assert hsr_hair['mmd_lora_alpha_mode'] == 'SOFT'
-# A manual override wins and still keeps the albedo texture.
-regression.name = '头发'
-regression['mmd_lora_alpha'] = 'OPAQUE'
-pgr_flat = addon.toon_material(regression, 'PGR', settings)
-assert pgr_flat['mmd_lora_alpha_mode'] == 'OPAQUE'
-assert any(n.type == 'TEX_IMAGE' for n in pgr_flat.node_tree.nodes)
-assert not next(n for n in pgr_flat.node_tree.nodes if n.type == 'MIX_SHADER').inputs[0].is_linked
-del regression['mmd_lora_alpha']
 mesh_count = len(bpy.data.meshes)
 for style in addon.STYLES:
     settings.style = style

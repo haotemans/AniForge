@@ -1,5 +1,5 @@
 bl_info = {
-    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 8, 4),
+    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 8, 5),
     'blender': (4, 2, 0), 'location': 'View3D > Sidebar > MMD LoRA',
     'description': 'MMD toon materials and 39-shot LoRA dataset rendering',
     'category': 'Render',
@@ -17,7 +17,7 @@ from mathutils import Vector, Matrix
 
 from .core import (STYLES, GROUPS, MORPHS, BONES, POSE_ROTATIONS, POSE_DIRECTIONS, POSE_LABELS,
                    EXPRESSION_LABELS, SEATED_POSES, ShotSettings, current_recipe, apply_shot_overrides, dataset_coverage, recipe, three_view_recipe, caption, safe_name, write_json)
-from .material_profiles import material_role, alpha_image, alpha_policy, alpha_gain, face_light, hair_color
+from .material_profiles import material_role, alpha_image, alpha_policy, alpha_cutout, face_light, hair_color
 from .performance import (aliases, find_bone, shape_blocks, custom_presets, store_presets, enum_presets,
                           expression_apply, pose_apply, capture_expression, capture_pose, restore_seated, SEATED_STATE)
 from .camera import configure_camera, capture_camera, camera_apply, resolution, CAMERA_FIELDS
@@ -134,9 +134,9 @@ def toon_material(source, style, settings=None):
         opacity *= settings.hair_highlight_strength
         if image:
             image = alpha_image(image)
-    # PGR keeps mask data in the diffuse A channel; multiplying it verbatim
-    # makes opaque hair and cloth render as a translucent veil.
-    policy = alpha_policy(source, role, style, opacity)
+    # Classify the texture's real alpha: EEVEE's dithered path turns a sheer
+    # veil into grain, and forcing alpha to 1 turns it into a solid sheet.
+    policy = alpha_policy(source, role, style, opacity, image)
     mat['mmd_lora_alpha_mode'] = policy
     transparent = tree.nodes.new('ShaderNodeBsdfTransparent'); transparent.location = (260, -80)
     mix = tree.nodes.new('ShaderNodeMixShader'); mix.location = (570, 80)
@@ -151,14 +151,15 @@ def toon_material(source, style, settings=None):
             alpha = tree.nodes.new('ShaderNodeMath'); alpha.operation = 'MULTIPLY'; alpha.location = (0, -200)
             alpha.inputs[1].default_value = opacity
             texture_alpha = tex.outputs['Alpha']
-            if policy == 'GAIN':
-                texture_alpha = alpha_gain(tree, texture_alpha, getattr(settings, 'pgr_alpha_gain', 2.5), (-360, -280))
+            if policy == 'CUTOUT':
+                texture_alpha = alpha_cutout(tree, texture_alpha, getattr(settings, 'pgr_alpha_threshold', .5), (-360, -280))
             tree.links.new(texture_alpha, alpha.inputs[0])
             tree.links.new(alpha.outputs[0], mix.inputs[0])
     if hasattr(mat, 'surface_render_method'):
         # Locking every game's eye shells to BLENDED can reorder the iris and
         # sclera (notably ZZZ). The sampled WW eye stack needs this path.
-        mat.surface_render_method = 'BLENDED' if role == 'EYE' and style == 'WUWA' else 'DITHERED'
+        blended = (role == 'EYE' and style == 'WUWA') or policy == 'SHEER'
+        mat.surface_render_method = 'BLENDED' if blended else 'DITHERED'
     return mat
 
 
@@ -215,8 +216,8 @@ class MLSettings(bpy.types.PropertyGroup):
     mapping_report: StringProperty(default='')
     material_profiles: BoolProperty(name='头发 / 脸部优化', default=True)
     hair_highlight_strength: FloatProperty(name='头发高光层强度', default=.22, min=0, max=1)
-    pgr_alpha_gain: FloatProperty(name='战双贴图 Alpha 增益', default=2.5, min=1, max=8,
-                                  description='战双贴图的 A 通道常存遮罩而非透明度；按该倍数抬升后，破洞仍保留、整片发虚消失')
+    pgr_alpha_threshold: FloatProperty(name='战双 Alpha 裁切阈值', default=.5, min=0, max=1,
+                                        description='仅对贴图 alpha 呈 0/1 孔洞分布的材质生效；调高可收细发丝与镂空边缘')
     face_fill: FloatProperty(name='脸部柔和补光', default=.92, min=.5, max=1)
     face_shadow_strength: FloatProperty(name='脸部阴影层强度', default=.3, min=0, max=1)
     presets_json: StringProperty(default='')
@@ -950,8 +951,9 @@ class ML_PT_panel(bpy.types.Panel):
             if settings.material_profiles:
                 col.prop(settings, 'hair_highlight_strength'); col.prop(settings, 'face_fill'); col.prop(settings, 'face_shadow_strength')
             if settings.style == 'PGR':
-                col.prop(settings, 'pgr_alpha_gain')
-                col.label(text='原材质 mmd_lora_alpha 可强制 SOFT / GAIN / OPAQUE', icon='MATERIAL')
+                col.prop(settings, 'pgr_alpha_threshold')
+                col.label(text='按贴图实际 alpha 分为不透明 / 裁切 / 半透明', icon='INFO')
+                col.label(text='原材质 mmd_lora_alpha 可强制 SOFT / CUTOUT / SHEER / OPAQUE', icon='MATERIAL')
             col.operator('ml.materials')
         elif section == 'PERFORMANCE':
             col.prop(settings, 'front'); col.operator('ml.mapping_report')

@@ -7,9 +7,9 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-ROLES = {'GENERIC', 'FACE', 'FACE_SHADOW', 'HAIR', 'HAIR_HIGHLIGHT', 'FUR', 'EYE', 'DECAL'}
-# Thin overlays are authored to be seen through, so their alpha is genuine.
-OVERLAY_ROLES = {'EYE', 'DECAL', 'HAIR_HIGHLIGHT'}
+ROLES = {'GENERIC', 'FACE', 'SKIN', 'FACE_SHADOW', 'HAIR', 'HAIR_HIGHLIGHT', 'FUR', 'EYE', 'DECAL', 'STOCKING', 'MIXED_BODY'}
+# Thin layers are authored to be seen through, so their alpha is genuine.
+OVERLAY_ROLES = {'EYE', 'DECAL', 'HAIR_HIGHLIGHT', 'STOCKING'}
 ALPHA_MODES = {'SOFT', 'OPAQUE', 'CUTOUT', 'SHEER'}
 _ALPHA_PROFILES = {}
 _NEXUS_LIGHTMAPS = {
@@ -77,40 +77,14 @@ def alpha_profile(image, sample=64):
     return result
 
 
-def material_role(source):
-    if not source:
-        return 'GENERIC'
-    override = source.get('mmd_lora_role')
-    if override in ROLES:
-        return override
-    name = re.sub(r'\.\d{3}$', '', source.name).casefold()
-    if name in {'发影', '髮影', '目影', 'hair_shadow', 'eye_shadow'}:
-        return 'FACE_SHADOW'
-    if name in {'面', '面2', '颜', '顏', '脸', '臉', '面部', 'face', 'skin_face'}:
-        return 'FACE'
-    if name in {'目', '白目', '白2', '目白', '目hl', '目光', '目光2', '目+hi', '目++hi',
-                '睫毛', '睫', '眉', '睫眉', 'eyes', 'iris'}:
-        return 'EYE'
-    if name in {'体肌+', '体下肌+', 'emo1', 'emo43', 'emo目', 'heng', 'cheek', 'skin_overlay', 'collar_decal'}:
-        return 'DECAL'
-    if name in {'mi_fur', 'mi_fur2', 'tail_fur', 'ear_fur', 'fur', 'fur2', '耳毛', '绒毛'}:
-        return 'FUR'
-    if name in {'前发+', '后发+', '前髮+', '後髮+', 'mi_bangs+', 'head+', 'hair_highlight'}:
-        return 'HAIR_HIGHLIGHT'
-    if name in {'发', '髮', '头发', '頭髮', '前发', '后发', '前髮', '後髮', '变发', '發尾', '发尾', '變色髮', '马尾', '双马尾',
-                'mi_bangs', 'head', 'hair', 'bangs'}:
-        return 'HAIR'
-    return 'GENERIC'
-
-
 def alpha_policy(source, role, style, opacity, image=None):
-    """Route the diffuse texture's alpha by its actual distribution.
+    """How much of the diffuse texture's alpha may reach the shader.
 
-    'OPAQUE' ignores it, 'CUTOUT' thresholds 0/1 holes, 'SHEER' keeps the
-    gradient with smooth alpha blending, and 'SOFT' keeps the historical
-    dithered path. EEVEE's dithered transparency turns a genuine sheer veil
-    into grain at viewport sample counts, while forcing alpha to 1 welds the
-    same veil into a solid sheet. PGR and Endfield materials are classified
+    'OPAQUE' ignores it, 'CUTOUT' thresholds it, 'SHEER' keeps it and renders
+    with smooth alpha blending, 'SOFT' keeps it with the historical dithered
+    path. EEVEE's dithered transparency is what turns a genuine sheer veil
+    into visible grain at low sample counts, so real gradients must not be
+    forced opaque nor left to dither. PGR and Endfield materials are classified
     from their own pixels instead of being pushed to either extreme.
     """
     override = source.get('mmd_lora_alpha') if source else None
@@ -135,6 +109,38 @@ def alpha_cutout(tree, texture_alpha, threshold, location):
     node.inputs[1].default_value = threshold
     tree.links.new(texture_alpha, node.inputs[0])
     return node.outputs[0]
+
+
+def material_role(source):
+    if not source:
+        return 'GENERIC'
+    override = source.get('mmd_lora_role')
+    if override in ROLES:
+        return override
+    name = re.sub(r'\.\d{3}$', '', source.name).casefold()
+    if name in {'发影', '髮影', '目影', 'hair_shadow', 'eye_shadow'}:
+        return 'FACE_SHADOW'
+    if name in {'mi_fur', 'mi_fur2', 'tail_fur', 'ear_fur', 'fur', 'fur2', '耳毛', '绒毛'}:
+        return 'FUR'
+    if name in {'面', '面2', '颜', '顏', '顔', '脸', '臉', '面部', 'face', 'skin_face'}:
+        return 'FACE'
+    if name in {'身体・脚', '身体·脚', 'mixed_body'}:
+        return 'MIXED_BODY'
+    if re.fullmatch(r'(?:肌|体肌|skin|skin_body|body_skin|皮肤|皮膚)\d*', name):
+        return 'SKIN'
+    if name in {'袜', '袜+', '襪', '襪+', '丝袜', '絲襪', 'stocking', 'stockings', 'pantyhose', 'tights'}:
+        return 'STOCKING'
+    if name in {'目', '白目', '白2', '目白', '目hl', '目光', '目光2', '目+hi', '目++hi',
+                '睫毛', '睫', '眉', '睫眉', '眉睫', '瞳', 'eyes', 'iris'}:
+        return 'EYE'
+    if name in {'体肌+', '体下肌+', 'emo1', 'emo43', 'emo目', 'heng', 'cheek', 'skin_overlay', 'collar_decal'}:
+        return 'DECAL'
+    if name in {'前发+', '后发+', '前髮+', '後髮+', 'mi_bangs+', 'head+', 'hair_highlight'}:
+        return 'HAIR_HIGHLIGHT'
+    if name in {'发', '髮', '髪', '头发', '頭髮', '发尾', '發尾', '前发', '后发', '前髮', '後髮', '前髪', '後髪', '變色髮', '马尾', '双马尾',
+                'mi_bangs', 'head', 'hair', 'bangs'}:
+        return 'HAIR'
+    return 'GENERIC'
 
 
 def alpha_image(image):
@@ -215,9 +221,9 @@ def nexus_lightmap_color(tree, color, image, uv):
     return multiply.outputs[0]
 
 
-def face_light(tree, settings, style):
+def face_light(tree, settings, minimum=None, role='Face', style='GENERIC'):
     geometry = tree.nodes.new('ShaderNodeNewGeometry'); geometry.location = (-760, -470)
-    geometry.label = 'Face: smooth normals, independent of hair cast shadows'
+    geometry.label = role+': smooth normals, independent of cast shadows'
     dot = tree.nodes.new('ShaderNodeVectorMath'); dot.operation = 'DOT_PRODUCT'; dot.location = (-540, -470)
     front = math.radians(settings.front)
     side = Vector((math.cos(front), math.sin(front), 0))
@@ -225,10 +231,12 @@ def face_light(tree, settings, style):
     dot.inputs[1].default_value = (side * .3 + forward * .8 + Vector((0, 0, .5))).normalized()
     tree.links.new(geometry.outputs['Normal'], dot.inputs[0])
     ramp = tree.nodes.new('ShaderNodeValToRGB'); ramp.location = (-310, -470)
-    ramp.label = 'Face fill (no SDF texture required)'
+    ramp.label = role+' fill (no SDF texture required)'
     ramp.color_ramp.interpolation = 'EASE'
     ramp.color_ramp.elements[0].position = 0
-    low = settings.face_fill * (0.88 if style == 'PGR' else 1)
+    low = settings.face_fill if minimum is None else minimum
+    if style == 'PGR':
+        low *= .88
     ramp.color_ramp.elements[0].color = (low, low * .995, low * .99, 1)
     ramp.color_ramp.elements[1].position = .85
     high = .96 if style == 'PGR' else 1
@@ -255,3 +263,49 @@ def hair_color(tree, color):
     tree.links.new(lift.outputs[0], rim.inputs[1])
     tree.links.new(power.outputs[0], rim.inputs[0])
     return rim.outputs[0]
+
+
+def mixed_body_light(tree, albedo, cel_light, settings, style='GENERIC'):
+    """Fill skin-colored regions of Lily's shared skin/lace/boot atlas.
+
+    The mask is limited to this explicit role. Cool cloth, dark corset panels
+    and saturated metal retain cel lighting. No source pixels or UVs change.
+    """
+    separate = tree.nodes.new('ShaderNodeSeparateColor'); separate.mode = 'HSV'
+    separate.label = 'Mixed body: skin-colored atlas regions'; separate.location = (-510, -900)
+    tree.links.new(albedo, separate.inputs[0])
+
+    def math_node(operation, a, value=None, b=None):
+        node = tree.nodes.new('ShaderNodeMath'); node.operation = operation
+        tree.links.new(a, node.inputs[0])
+        if b is not None:
+            tree.links.new(b, node.inputs[1])
+        else:
+            node.inputs[1].default_value = value
+        return node.outputs[0]
+
+    red_orange = math_node('LESS_THAN', separate.outputs[0], value=.11)
+    pink = math_node('GREATER_THAN', separate.outputs[0], value=.94)
+    hue = math_node('MAXIMUM', red_orange, b=pink)
+    value = tree.nodes.new('ShaderNodeValToRGB'); value.label = 'Skin: exclude dark fabric'
+    value.color_ramp.interpolation = 'EASE'
+    value.color_ramp.elements[0].position = .18
+    value.color_ramp.elements[0].color = (0, 0, 0, 1)
+    value.color_ramp.elements[1].position = .30
+    value.color_ramp.elements[1].color = (1, 1, 1, 1)
+    tree.links.new(separate.outputs[2], value.inputs[0])
+    saturation = tree.nodes.new('ShaderNodeValToRGB'); saturation.label = 'Skin: exclude saturated metal'
+    saturation.color_ramp.interpolation = 'EASE'
+    saturation.color_ramp.elements[0].position = .60
+    saturation.color_ramp.elements[0].color = (1, 1, 1, 1)
+    saturation.color_ramp.elements[1].position = .78
+    saturation.color_ramp.elements[1].color = (0, 0, 0, 1)
+    tree.links.new(separate.outputs[1], saturation.inputs[0])
+    mask = math_node('MULTIPLY', hue, b=value.outputs[0])
+    mask = math_node('MULTIPLY', mask, b=saturation.outputs[0])
+    mix = tree.nodes.new('ShaderNodeMixRGB'); mix.blend_type = 'MIX'
+    mix.label = 'Mixed body: soft skin, retain clothing light'; mix.location = (-40, -520)
+    tree.links.new(mask, mix.inputs[0])
+    tree.links.new(cel_light, mix.inputs[1])
+    tree.links.new(face_light(tree, settings, minimum=.90, role='Body skin', style=style), mix.inputs[2])
+    return mix.outputs[0]

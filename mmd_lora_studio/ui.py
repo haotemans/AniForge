@@ -135,6 +135,8 @@ class ML_PT_character(bpy.types.Panel):
                 material.prop(settings, 'pgr_alpha_threshold', text='战双裁切阈值', slider=True)
                 material.label(text='按贴图实际 alpha 分为不透明/裁切/半透明', icon='INFO')
                 material.label(text='原材质 mmd_lora_alpha 可强制 SOFT / CUTOUT / SHEER / OPAQUE', icon='MATERIAL')
+            if settings.style == 'NEXUS':
+                material.label(text='自动读取相邻的身体、头发与裙装 LightMap', icon='IMAGE_DATA')
             material.label(text='调整后重新应用三渲二', icon='INFO')
 
 

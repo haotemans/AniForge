@@ -228,6 +228,10 @@ def configure_camera(context, settings, meshes, camera, shot):
         dg = context.evaluated_depsgraph_get()
         crop = bone_region_points(meshes, dg, rig,
                                   ('left_leg', 'right_leg', 'left_knee', 'right_knee', 'left_ankle', 'right_ankle'), top=top_z)
+        if crop:
+            crop_lo, crop_hi = region_bounds(crop)
+            if crop_hi.z-crop_lo.z < body_height*.3:
+                crop = []
         if not crop:
             anchor = hips if hips is not None else center
             for obj in meshes:

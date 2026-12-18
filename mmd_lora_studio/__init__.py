@@ -1,5 +1,5 @@
 bl_info = {
-    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 12, 9),
+    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 12, 12),
     'blender': (4, 2, 0), 'location': 'View3D > Sidebar > MMD LoRA',
     'description': 'MMD toon materials and 16 A-pose views',
     'category': 'Render',
@@ -17,7 +17,9 @@ from bpy_extras.io_utils import ImportHelper, ExportHelper
 from mathutils import Vector
 
 from .core import STYLES, GROUPS, GROUP_LABELS, BONES, recipe, three_view_recipe, dataset_coverage, caption, safe_name, write_json, validate_camera_library, dataset_metadata_dir
-from .material_profiles import material_role, alpha_image, alpha_policy, alpha_cutout, face_light, hair_color, mixed_body_light
+from .material_profiles import (material_role, alpha_image, alpha_policy, alpha_cutout,
+                                face_light, hair_color, mixed_body_light,
+                                nexus_lightmap_image, nexus_lightmap_color)
 from .static_pose import find_bone, shape_blocks, apply_apose, neutralize_face, CharacterState, has_animation, lower_body_arm_mask
 from .camera import configure_camera, capture_camera, camera_apply, resolution, ensure_camera, remember_camera, restore_camera, white_world, white_view
 from .output import save_white_crop, show_output
@@ -111,7 +113,10 @@ def toon_material(source, style, settings=None):
     ramp.color_ramp.elements[0].position = 0
     ramp.color_ramp.elements[0].color = (shadow * 0.93, shadow * 0.96, shadow, 1)
     ramp.color_ramp.elements[1].position = threshold
-    ramp.color_ramp.elements[1].color = (1, 1, 1, 1)
+    ramp.color_ramp.elements[1].color = (0.90, 0.94, 1, 1) if style == 'PGR' else (1, 1, 1, 1)
+    if style == 'NEXUS':
+        ramp.color_ramp.elements[0].color = (0.28, 0.30, 0.46, 1)
+        ramp.color_ramp.elements[1].color = (0.96, 0.96, 1, 1)
     tree.links.new(rgb.outputs[0], ramp.inputs[0])
     multiply = tree.nodes.new('ShaderNodeMixRGB'); multiply.blend_type = 'MULTIPLY'
     multiply.location = (30, 100); multiply.inputs[0].default_value = 1
@@ -128,7 +133,8 @@ def toon_material(source, style, settings=None):
         # MMD sphere highlight: it clips white fabric and erases its weave.
         minimum = .78 if stocking else .82 if soft_hair else None
         tree.links.new(face_light(tree, settings, minimum=minimum,
-                                  role='Stocking' if stocking else 'Hair' if soft_hair else 'Skin' if soft_skin else 'Face'), multiply.inputs[2])
+                                  role='Stocking' if stocking else 'Hair' if soft_hair else 'Skin' if soft_skin else 'Face',
+                                  style=style), multiply.inputs[2])
         mat['mmd_lora_soft_light'] = True
         tree.nodes.remove(rgb)
         tree.nodes.remove(diffuse)
@@ -143,8 +149,9 @@ def toon_material(source, style, settings=None):
         tree.nodes.remove(diffuse)
         tree.nodes.remove(ramp)
     emission = tree.nodes.new('ShaderNodeEmission'); emission.location = (260, 100)
+    emission.inputs['Strength'].default_value = .78 if style == 'PGR' else 1
     tree.links.new(multiply.outputs[0], emission.inputs['Color'])
-    if role == 'HAIR':
+    if role == 'HAIR' and style != 'NEXUS':
         tree.links.new(hair_color(tree, multiply.outputs[0]), emission.inputs['Color'])
     image = diffuse_image(source)
     if role == 'HAIR_HIGHLIGHT':
@@ -175,8 +182,25 @@ def toon_material(source, style, settings=None):
             tree.links.new(alpha.outputs[0], mix.inputs[0])
         if role == 'MIXED_BODY' and style == 'WUWA':
             cel_light = multiply.inputs[2].links[0].from_socket
-            tree.links.new(mixed_body_light(tree, tex.outputs['Color'], cel_light, settings), multiply.inputs[2])
+            tree.links.new(mixed_body_light(tree, tex.outputs['Color'], cel_light, settings, style), multiply.inputs[2])
             mat['mmd_lora_skin_fill'] = True
+    if style == 'NEXUS':
+        lightmap = nexus_lightmap_image(image, settings.textures if settings else '')
+        color = multiply.outputs[0]
+        coordinates = tree.nodes.new('ShaderNodeTexCoord')
+        coordinates.location = (-900, -520)
+        base_texture = next((node for node in tree.nodes
+                             if node.type == 'TEX_IMAGE' and node.image == image), None)
+        if base_texture:
+            tree.links.new(coordinates.outputs['UV'], base_texture.inputs['Vector'])
+        if lightmap:
+            color = nexus_lightmap_color(tree, color, lightmap, coordinates.outputs['UV'])
+            mat['mmd_lora_lightmap_image'] = lightmap.name
+        if role == 'HAIR':
+            color = hair_color(tree, color)
+        for link in list(emission.inputs['Color'].links):
+            tree.links.remove(link)
+        tree.links.new(color, emission.inputs['Color'])
     if hasattr(mat, 'surface_render_method'):
         # Locking every game's eye shells to BLENDED can reorder the iris and
         # sclera (notably ZZZ). The sampled WW eye stack needs this path.
@@ -619,10 +643,11 @@ class RenderSession:
         self.scene.camera = self.camera
         lo, hi = bounds(self.meshes, context.evaluated_depsgraph_get())
         center = (lo + hi) / 2; h = hi.z - lo.z
+        light_scale = .28 if self.settings.style == 'PGR' else 1
         for name, offset, energy, size in [('Key', (1, -1.5, 2), 900, 1.4), ('Fill', (-1, -0.5, 1), 350, 2)]:
             lamp = self.create_object('LoRA ' + name, 'LIGHT')
             lamp.location = center + Vector(offset) * h
-            lamp.data.energy = energy * h * h / 4; lamp.data.shape = 'DISK'; lamp.data.size = size * h
+            lamp.data.energy = energy * light_scale * h * h / 4; lamp.data.shape = 'DISK'; lamp.data.size = size * h
             aim(lamp, center)
         self.world = bpy.data.worlds.new('LoRA Background'); self.world.use_nodes = True
         self.world.node_tree.nodes['Background'].inputs[0].default_value = (1.0, 1.0, 1.0, 1)

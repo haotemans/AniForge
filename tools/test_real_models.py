@@ -18,9 +18,15 @@ MODELS = {
     'ZZZ': ('绝区零/菲欧妮/菲欧妮.pmx', 'feioni'),
     'GENSHIN': ('原神/生之执政-納貝里士/納貝里士(T-Pose).pmx', 'naberius'),
     'WUWA': ('鸣潮/鸣潮_锁暝/鸣潮_锁暝1.0.pmx', 'suoming'),
+    'WUWA_LUCIEL': ('鸣潮/鸣潮_露希尔/鸣潮_露希尔1.01.pmx', 'luxier'),
     'ENDFIELD': ('终末地/【明日方舟：终末地】提弗洛斯/提弗洛斯.pmx', 'tiflos'),
+    'ENDFIELD_XIAOKE': ('终末地/【明日方舟：终末地】小刻/小刻.pmx', 'xiaoke'),
     'NEVERNESS': ('异环/【异环】明音凛/明音fasion2.pmx', 'mingyin'),
+    'PGR': ('战双/露西亚 誓焰 拂晓长誓/露西亚 誓焰 拂晓长誓.pmx', 'lucia_pyroath'),
+    'NEXUS': ('崩坏：因缘精灵/【心象】白梅/白梅.pmx', 'baimei_nexus'),
 }
+
+STYLE_MAP = {'ENDFIELD_XIAOKE': 'ENDFIELD', 'WUWA_LUCIEL': 'WUWA'}
 
 
 def run(args):
@@ -40,11 +46,12 @@ def run(args):
         raise RuntimeError('PMX import failed')
     settings = bpy.context.scene.ml_settings
     settings.armature = next(o for o in bpy.context.scene.objects if o.type == 'ARMATURE')
-    settings.style = args.game
+    settings.style = STYLE_MAP.get(args.game, args.game)
     settings.trigger = trigger
     settings.resolution = args.resolution
     settings.output = str(output / args.phase)
     settings.textures = str(model.parent)
+    settings.preview_group = args.group
     meshes = addon.model_meshes(settings)
     bpy.ops.ml.textures()
     materials = {slot.material for obj in meshes for slot in obj.material_slots if slot.material}
@@ -82,6 +89,60 @@ def run(args):
             finally:
                 session.close('original_preview')
         bpy.ops.ml.materials()
+        converted = {slot.material.get('mmd_lora_source'): slot.material
+                     for obj in meshes for slot in obj.material_slots
+                     if slot.material and slot.material.get('mmd_lora_material')}
+        if args.game == 'ENDFIELD':
+            expected = {
+                'Cloth1': ('OPAQUE', 'DITHERED'),
+                'Cloth6': ('SHEER', 'BLENDED'),
+            }
+            for source, (alpha_mode, render_method) in expected.items():
+                material = converted.get(source)
+                if not material or material.get('mmd_lora_alpha_mode') != alpha_mode:
+                    raise RuntimeError(f'{source} Alpha policy mismatch: {material.get("mmd_lora_alpha_mode") if material else None}')
+                if material.surface_render_method != render_method:
+                    raise RuntimeError(f'{source} render method mismatch: {material.surface_render_method}')
+            report['alpha_policies'] = {
+                source: [converted[source].get('mmd_lora_alpha_mode'), converted[source].surface_render_method]
+                for source in expected
+            }
+        if args.game == 'ENDFIELD_XIAOKE':
+            expected = {
+                'Cloth1': ('SHEER', 'BLENDED'),
+                'Cloth2': ('CUTOUT', 'DITHERED'),
+                '尾': ('SHEER', 'BLENDED'),
+            }
+            for source, (alpha_mode, render_method) in expected.items():
+                material = converted.get(source)
+                if not material or material.get('mmd_lora_alpha_mode') != alpha_mode:
+                    raise RuntimeError(f'{source} Alpha policy mismatch: {material.get("mmd_lora_alpha_mode") if material else None}')
+                if material.surface_render_method != render_method:
+                    raise RuntimeError(f'{source} render method mismatch: {material.surface_render_method}')
+            report['alpha_policies'] = {
+                source: [converted[source].get('mmd_lora_alpha_mode'), converted[source].surface_render_method]
+                for source in expected
+            }
+        if args.game == 'WUWA_LUCIEL':
+            expected = ('MI_Fur', 'MI_Fur2', 'tail_Fur')
+            for source in expected:
+                material = converted.get(source)
+                if not material or material.get('mmd_lora_role') != 'FUR':
+                    raise RuntimeError(f'{source} did not receive the WUWA fur role')
+                if material.get('mmd_lora_alpha_mode') != 'SHEER' or material.surface_render_method != 'BLENDED':
+                    raise RuntimeError(f'{source} fur alpha is not smoothly blended')
+            report['fur_alpha_policies'] = {
+                source: [converted[source].get('mmd_lora_alpha_mode'), converted[source].surface_render_method]
+                for source in expected
+            }
+        if args.game == 'NEXUS':
+            lightmaps = {slot.material.get('mmd_lora_lightmap_image')
+                         for obj in meshes for slot in obj.material_slots if slot.material}
+            lightmaps.discard(None)
+            expected = {'Body_LightMap.png_AniForge', 'Hair_LightMap.png_AniForge', 'Skirt_LightMap.png_AniForge'}
+            if lightmaps != expected:
+                raise RuntimeError(f'Nexus LightMap assignment mismatch: {sorted(lightmaps)}')
+            report['lightmaps'] = sorted(lightmaps)
         session = addon.RenderSession(bpy.context)
         try:
             session.setup(bpy.context)
@@ -109,6 +170,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True)
     parser.add_argument('--phase', choices=('audit', 'three_views', 'preview', 'full'), default='three_views')
     parser.add_argument('--resolution', type=int, default=512)
+    parser.add_argument('--group', choices=addon.GROUPS, default='portrait')
     args = parser.parse_args(sys.argv[sys.argv.index('--')+1:])
     try:
         run(args)

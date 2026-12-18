@@ -95,6 +95,17 @@ for projection in ('ORTHO', 'PERSP'):
                     assert max(abs(p[0]) for p in meta['roi']) < .3
                 checks += 1
 
+# Partial leg bone weights (e.g. only ankles/shoes weighted) must fall back to
+# full hip-down central geometry instead of zooming into a sliver (<30% height).
+for obj in legs:
+    if 'leg' in obj.name:
+        obj.vertex_groups.clear()
+bpy.context.view_layer.update()
+meta = configure_camera(bpy.context, settings, meshes, camera,
+                        next(s for s in addon.recipe() if s['group'] == 'lower_body'))
+assert min(p[2] for p in meta['roi']) <= .001
+assert .96 < max(p[2] for p in meta['roi']) < 1.02
+
 # Weight-less imports retain a material-based head fallback and central legs.
 for obj in meshes:
     obj.vertex_groups.clear()

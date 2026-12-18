@@ -152,6 +152,24 @@ pgr_sheer = addon.toon_material(regression, 'PGR', settings)
 assert pgr_sheer['mmd_lora_alpha_mode'] == 'SHEER'
 assert pgr_sheer.surface_render_method == 'BLENDED'
 assert pgr_mix(pgr_sheer).inputs[0].is_linked
+# Sparse gradients without transparent holes still represent a sheer surface.
+base.image = alpha_fixture('Endfield sparse sheer', [.5] + [1] * 15)
+endfield_sheer = addon.toon_material(regression, 'ENDFIELD', settings)
+assert endfield_sheer['mmd_lora_alpha_mode'] == 'SHEER'
+assert endfield_sheer.surface_render_method == 'BLENDED'
+# A mostly opaque texture with actual holes remains a clean cutout.
+base.image = alpha_fixture('Endfield cutout', [1, 1, 0, 0] * 4)
+endfield_cutout = addon.toon_material(regression, 'ENDFIELD', settings)
+assert endfield_cutout['mmd_lora_alpha_mode'] == 'CUTOUT'
+assert endfield_cutout.surface_render_method == 'DITHERED'
+# Wuthering Waves ear fur carries a real alpha gradient and must blend smoothly.
+regression.name = 'MI_Fur'
+base.image = alpha_fixture('Wuthering fur gradient', [0, .25, .5, .75] * 4)
+fur = addon.toon_material(regression, 'WUWA', settings)
+assert material_role(regression) == 'FUR'
+assert fur['mmd_lora_alpha_mode'] == 'SHEER'
+assert fur.surface_render_method == 'BLENDED'
+assert addon.alpha_policy(regression, 'FUR', 'WUWA', .5, base.image) == 'SHEER'
 # Manual overrides win; other games keep the historical dithered path.
 regression['mmd_lora_alpha'] = 'SOFT'
 pgr_soft = addon.toon_material(regression, 'PGR', settings)
@@ -160,7 +178,19 @@ regression['mmd_lora_alpha'] = 'OPAQUE'
 pgr_flat = addon.toon_material(regression, 'PGR', settings)
 assert pgr_flat['mmd_lora_alpha_mode'] == 'OPAQUE'
 assert not pgr_mix(pgr_flat).inputs[0].is_linked
+pgr_ramp = next(n for n in pgr_flat.node_tree.nodes if n.type == 'VALTORGB')
+assert all(abs(a - b) < .0001 for a, b in zip(pgr_ramp.color_ramp.elements[1].color, (0.90, 0.94, 1.0, 1.0)))
+assert addon.STYLES['PGR'][1:] == (0.42, 0.35)
+pgr_emission = next(n for n in pgr_flat.node_tree.nodes if n.type == 'EMISSION')
+assert abs(pgr_emission.inputs['Strength'].default_value - .78) < .0001
+nexus = addon.toon_material(regression, 'NEXUS', settings)
+assert addon.STYLES['NEXUS'][0] == '崩坏：因缘精灵'
+assert 'mmd_lora_lightmap_image' not in nexus
+nexus_ramp = next(n for n in nexus.node_tree.nodes if n.type == 'VALTORGB')
+assert all(abs(a - b) < .0001 for a, b in zip(nexus_ramp.color_ramp.elements[0].color, (0.28, 0.30, 0.46, 1.0)))
+assert abs(next(n for n in nexus.node_tree.nodes if n.type == 'EMISSION').inputs['Strength'].default_value - 1) < .0001
 del regression['mmd_lora_alpha']
+regression.name = '头发'
 hsr_hair = addon.toon_material(regression, 'HSR', settings)
 assert hsr_hair['mmd_lora_alpha_mode'] == 'SOFT' and hsr_hair.surface_render_method == 'DITHERED'
 base.image = source_image

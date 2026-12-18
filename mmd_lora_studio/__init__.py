@@ -1,5 +1,5 @@
 bl_info = {
-    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 8, 5),
+    'name': 'AniForge - MMD LoRA Studio', 'author': 'AniForge', 'version': (0, 8, 8),
     'blender': (4, 2, 0), 'location': 'View3D > Sidebar > MMD LoRA',
     'description': 'MMD toon materials and 39-shot LoRA dataset rendering',
     'category': 'Render',
@@ -17,7 +17,8 @@ from mathutils import Vector, Matrix
 
 from .core import (STYLES, GROUPS, MORPHS, BONES, POSE_ROTATIONS, POSE_DIRECTIONS, POSE_LABELS,
                    EXPRESSION_LABELS, SEATED_POSES, ShotSettings, current_recipe, apply_shot_overrides, dataset_coverage, recipe, three_view_recipe, caption, safe_name, write_json)
-from .material_profiles import material_role, alpha_image, alpha_policy, alpha_cutout, face_light, hair_color
+from .material_profiles import (material_role, alpha_image, alpha_policy, alpha_cutout,
+                                face_light, hair_color, nexus_lightmap_image, nexus_lightmap_color)
 from .performance import (aliases, find_bone, shape_blocks, custom_presets, store_presets, enum_presets,
                           expression_apply, pose_apply, capture_expression, capture_pose, restore_seated, SEATED_STATE)
 from .camera import configure_camera, capture_camera, camera_apply, resolution, CAMERA_FIELDS
@@ -109,14 +110,17 @@ def toon_material(source, style, settings=None):
     ramp.color_ramp.elements[0].position = 0
     ramp.color_ramp.elements[0].color = (shadow * 0.93, shadow * 0.96, shadow, 1)
     ramp.color_ramp.elements[1].position = threshold
-    ramp.color_ramp.elements[1].color = (1, 1, 1, 1)
+    ramp.color_ramp.elements[1].color = (0.90, 0.94, 1, 1) if style == 'PGR' else (1, 1, 1, 1)
+    if style == 'NEXUS':
+        ramp.color_ramp.elements[0].color = (0.28, 0.30, 0.46, 1)
+        ramp.color_ramp.elements[1].color = (0.96, 0.96, 1, 1)
     tree.links.new(rgb.outputs[0], ramp.inputs[0])
     multiply = tree.nodes.new('ShaderNodeMixRGB'); multiply.blend_type = 'MULTIPLY'
     multiply.location = (30, 100); multiply.inputs[0].default_value = 1
     multiply.inputs[1].default_value = tuple(source.diffuse_color) if source else (0.8, 0.8, 0.8, 1)
     tree.links.new(ramp.outputs[0], multiply.inputs[2])
     if role == 'FACE':
-        tree.links.new(face_light(tree, settings), multiply.inputs[2])
+        tree.links.new(face_light(tree, settings, style), multiply.inputs[2])
     elif role in {'EYE', 'DECAL'}:
         # Shader to RGB evaluates transparent layers against the probe in
         # EEVEE's dithered path. Thin iris/decal layers must use direct color.
@@ -126,8 +130,9 @@ def toon_material(source, style, settings=None):
         tree.nodes.remove(diffuse)
         tree.nodes.remove(ramp)
     emission = tree.nodes.new('ShaderNodeEmission'); emission.location = (260, 100)
+    emission.inputs['Strength'].default_value = .78 if style == 'PGR' else 1
     tree.links.new(multiply.outputs[0], emission.inputs['Color'])
-    if role == 'HAIR':
+    if role == 'HAIR' and style != 'NEXUS':
         tree.links.new(hair_color(tree, multiply.outputs[0]), emission.inputs['Color'])
     image = diffuse_image(source)
     if role == 'HAIR_HIGHLIGHT':
@@ -155,6 +160,23 @@ def toon_material(source, style, settings=None):
                 texture_alpha = alpha_cutout(tree, texture_alpha, getattr(settings, 'pgr_alpha_threshold', .5), (-360, -280))
             tree.links.new(texture_alpha, alpha.inputs[0])
             tree.links.new(alpha.outputs[0], mix.inputs[0])
+    if style == 'NEXUS':
+        lightmap = nexus_lightmap_image(image, settings.textures if settings else '')
+        color = multiply.outputs[0]
+        coordinates = tree.nodes.new('ShaderNodeTexCoord')
+        coordinates.location = (-900, -520)
+        base_texture = next((node for node in tree.nodes
+                             if node.type == 'TEX_IMAGE' and node.image == image), None)
+        if base_texture:
+            tree.links.new(coordinates.outputs['UV'], base_texture.inputs['Vector'])
+        if lightmap:
+            color = nexus_lightmap_color(tree, color, lightmap, coordinates.outputs['UV'])
+            mat['mmd_lora_lightmap_image'] = lightmap.name
+        if role == 'HAIR':
+            color = hair_color(tree, color)
+        for link in list(emission.inputs['Color'].links):
+            tree.links.remove(link)
+        tree.links.new(color, emission.inputs['Color'])
     if hasattr(mat, 'surface_render_method'):
         # Locking every game's eye shells to BLENDED can reorder the iris and
         # sclera (notably ZZZ). The sampled WW eye stack needs this path.
@@ -694,10 +716,11 @@ class RenderSession:
         self.scene.camera = self.camera
         lo, hi = bounds(self.meshes, context.evaluated_depsgraph_get())
         center = (lo + hi) / 2; h = hi.z - lo.z
+        light_scale = .28 if self.settings.style == 'PGR' else 1
         for name, offset, energy, size in [('Key', (1, -1.5, 2), 900, 1.4), ('Fill', (-1, -0.5, 1), 350, 2)]:
             lamp = self.create_object('LoRA ' + name, 'LIGHT')
             lamp.location = center + Vector(offset) * h
-            lamp.data.energy = energy * h * h / 4; lamp.data.shape = 'DISK'; lamp.data.size = size * h
+            lamp.data.energy = energy * light_scale * h * h / 4; lamp.data.shape = 'DISK'; lamp.data.size = size * h
             aim(lamp, center)
         self.world = bpy.data.worlds.new('LoRA Background'); self.world.use_nodes = True
         self.world.node_tree.nodes['Background'].inputs[0].default_value = (1.0, 1.0, 1.0, 1)
@@ -954,6 +977,8 @@ class ML_PT_panel(bpy.types.Panel):
                 col.prop(settings, 'pgr_alpha_threshold')
                 col.label(text='按贴图实际 alpha 分为不透明 / 裁切 / 半透明', icon='INFO')
                 col.label(text='原材质 mmd_lora_alpha 可强制 SOFT / CUTOUT / SHEER / OPAQUE', icon='MATERIAL')
+            if settings.style == 'NEXUS':
+                col.label(text='自动读取相邻的身体、头发与裙装 LightMap', icon='IMAGE_DATA')
             col.operator('ml.materials')
         elif section == 'PERFORMANCE':
             col.prop(settings, 'front'); col.operator('ml.mapping_report')
